@@ -8,7 +8,8 @@ defmodule Harnex.TUI do
   def workspace(opts \\ []), do: Path.expand(Keyword.get(opts, :workspace, File.cwd!()))
 
   def start(opts \\ []) do
-    with {:ok, opts} <- Harnex.Config.User.prepare_tui(opts) do
+    with {:ok, opts} <- restore_resume_options(opts),
+         {:ok, opts} <- Harnex.Config.User.prepare_tui(opts) do
       opts =
         opts
         |> Keyword.put(:workspace, workspace(opts))
@@ -34,6 +35,41 @@ defmodule Harnex.TUI do
             {:error, {:resume_not_found, run_id}}
           end
       end
+    end
+  end
+
+  defp restore_resume_options(opts) do
+    case Keyword.get(opts, :resume) do
+      run_id when is_binary(run_id) ->
+        path = Harnex.TUI.SessionStore.path(run_id)
+
+        case Harnex.TUI.SessionStore.session_info(path) do
+          {:ok, metadata} ->
+            restore_options_for_workspace(metadata, opts)
+
+          _ ->
+            {:ok, opts}
+        end
+
+      _ ->
+        {:ok, opts}
+    end
+  end
+
+  defp restore_options_for_workspace(metadata, opts) do
+    case Map.get(metadata, :workspace) do
+      workspace when is_binary(workspace) and workspace != "" ->
+        recorded = Path.expand(workspace)
+        requested = workspace(opts)
+
+        if recorded == requested do
+          {:ok, Keyword.merge(Harnex.TUI.SessionStore.session_options(metadata), opts)}
+        else
+          {:error, {:workspace_mismatch, recorded, requested}}
+        end
+
+      _ ->
+        {:ok, Keyword.merge(Harnex.TUI.SessionStore.session_options(metadata), opts)}
     end
   end
 

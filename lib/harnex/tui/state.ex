@@ -17,7 +17,8 @@ defmodule Harnex.TUI.State do
           cursor: non_neg_integer(),
           branch: String.t() | nil,
           session_id: String.t() | nil,
-          context_used: non_neg_integer() | nil
+          context_used: non_neg_integer() | nil,
+          settings: map()
         }
 
   defstruct mode: :fullscreen,
@@ -30,7 +31,8 @@ defmodule Harnex.TUI.State do
             draft: "",
             cursor: 0,
             session_id: nil,
-            context_used: nil
+            context_used: nil,
+            settings: %{}
 
   @spec new(keyword()) :: t()
   def new(opts \\ []) do

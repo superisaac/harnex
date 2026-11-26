@@ -42,8 +42,15 @@ defmodule Harnex.CLI do
            parsed <- normalize(parsed),
            result <- Harnex.TUI.start(parsed) do
         case result do
-          {:error, reason} -> {:error, "unable to start TUI: #{inspect(reason)}"}
-          _ -> :ok
+          {:error, {:workspace_mismatch, recorded, requested}} ->
+            {:error,
+             "session workspace mismatch: session uses #{recorded}, requested #{requested}"}
+
+          {:error, reason} ->
+            {:error, "unable to start TUI: #{inspect(reason)}"}
+
+          _ ->
+            :ok
         end
       else
         {:error, message} ->

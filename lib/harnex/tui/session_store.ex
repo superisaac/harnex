@@ -10,10 +10,109 @@ defmodule Harnex.TUI.SessionStore do
 
   @version 1
 
-  @spec path(Path.t(), String.t()) :: Path.t()
-  def path(workspace, run_id) when is_binary(workspace) and is_binary(run_id) do
+  @remembered_options [
+    :provider,
+    :endpoint,
+    :model_timeout,
+    :stream,
+    :ansi,
+    :fullscreen,
+    :skill_roots,
+    :max_turns,
+    :max_tool_calls,
+    :max_output_chars,
+    :max_elapsed_ms,
+    :tool_timeout_ms,
+    :verbose,
+    :transcript_limit
+  ]
+
+  @doc "Returns the user-level directory holding persisted TUI sessions."
+  @spec directory() :: Path.t()
+  def directory do
+    Application.get_env(:harnex, :session_directory) ||
+      Path.join([System.user_home!(), ".harnex", "agent", "sessions"])
+  end
+
+  @spec path(String.t()) :: Path.t()
+  def path(run_id) when is_binary(run_id) do
     safe_id = String.replace(run_id, ~r/[^a-zA-Z0-9_.-]/, "_")
-    Path.join([workspace, ".harnex", "sessions", safe_id <> ".log"])
+    Path.join(directory(), safe_id <> ".log")
+  end
+
+  @spec path(Path.t(), String.t()) :: Path.t()
+  def path(_workspace, run_id), do: path(run_id)
+
+  @doc """
+  Captures resumable session configuration.
+
+  Credentials, adapters, subscribers, callbacks, and other runtime handles are
+  deliberately excluded.
+  """
+  @spec capture_session(State.t(), keyword()) :: map()
+  def capture_session(%State{} = state, run_opts) do
+    settings =
+      Enum.reduce(@remembered_options, %{}, fn key, acc ->
+        case Keyword.fetch(run_opts, key) do
+          {:ok, value} -> Map.put(acc, key, value)
+          :error -> acc
+        end
+      end)
+
+    %{
+      workspace: Path.expand(state.workspace),
+      model: Keyword.get(run_opts, :model, state.model),
+      permission: state.permission,
+      settings: settings
+    }
+  end
+
+  @doc "Converts persisted session metadata back into TUI options."
+  @spec session_options(map()) :: keyword()
+  def session_options(metadata) when is_map(metadata) do
+    settings = Map.get(metadata, :settings) || %{}
+
+    settings
+    |> Map.merge(%{
+      workspace: Map.get(metadata, :workspace),
+      model: Map.get(metadata, :model),
+      permission: Map.get(metadata, :permission)
+    })
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Enum.map(fn {key, value} -> {key, value} end)
+  end
+
+  @doc "Returns the resumable metadata stored in a session log."
+  @spec session_info(Path.t()) :: {:ok, map()} | :none | {:error, term()}
+  def session_info(path) do
+    with {:ok, events, _metadata} <- load(path) do
+      case Enum.find(events, &session_info_event?/1) do
+        %Event{data: data} -> {:ok, data}
+        nil -> :none
+      end
+    end
+  end
+
+  @doc "Writes session metadata once, before the first event of a new session."
+  @spec ensure_session(Path.t(), String.t(), map()) :: :ok | {:error, term()}
+  def ensure_session(path, session_id, metadata) do
+    case session_info(path) do
+      {:ok, _existing} ->
+        :ok
+
+      :none ->
+        data = Map.put(metadata, :session_id, session_id)
+        append(path, Event.new(:session_started, session_id, data))
+
+      error ->
+        error
+    end
+  end
+
+  @doc "Captures and persists a new session's metadata."
+  @spec start_session(Path.t(), String.t(), State.t(), keyword()) :: :ok | {:error, term()}
+  def start_session(path, session_id, %State{} = state, run_opts) do
+    ensure_session(path, session_id, capture_session(state, run_opts))
   end
 
   @spec append(Path.t(), Event.t()) :: :ok | {:error, term()}
@@ -137,4 +236,9 @@ defmodule Harnex.TUI.SessionStore do
 
   defp decode_term({version, _event}), do: {:error, {:unsupported_version, version}}
   defp decode_term(_), do: {:error, :invalid_shape}
+
+  defp session_info_event?(%Event{kind: :session_started, data: data}) when is_map(data),
+    do: Map.has_key?(data, :workspace) and Map.has_key?(data, :settings)
+
+  defp session_info_event?(_), do: false
 end

@@ -144,6 +144,10 @@ provider. Completed runs remain the session
 context, so the next prompt includes earlier user, assistant, and tool
 messages. Set `ansi: false` in `Harnex.TUI.start/1` when output is being
 redirected or the terminal does not support ANSI control sequences.
+Persisted session logs live under `~/.harnex/agent/sessions`, shared across
+workspaces. Resuming a session restores its model, permission mode, skill roots,
+and run limits, and refuses to start when the current workspace differs from the
+recorded one. Credentials and runtime handles are never persisted.
 The default renderer also reports run start, skill loading, and tool lifecycle
 events as compact status lines.
 

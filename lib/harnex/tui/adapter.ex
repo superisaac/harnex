@@ -12,6 +12,8 @@ defmodule Harnex.TUI.Adapter do
       | workspace: Map.get(data, :workspace, state.workspace),
         session_id: state.session_id || Map.get(data, :session_id),
         model: Map.get(data, :model, state.model),
+        permission: Map.get(data, :permission, state.permission),
+        settings: Map.get(data, :settings, state.settings),
         status: :idle
     }
   end

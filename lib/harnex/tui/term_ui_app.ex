@@ -37,11 +37,13 @@ defmodule Harnex.TUI.TermUIApp do
   defp restore_session(app_opts, workspace, session_opts) do
     case Keyword.get(app_opts, :resume) do
       nil ->
-        {State.new(mode: :fullscreen, workspace: workspace), session_opts}
+        {initial_state(workspace, session_opts), session_opts}
 
       run_id ->
-        path = Harnex.TUI.SessionStore.path(workspace, run_id)
-        initial = State.new(mode: :fullscreen, workspace: workspace)
+        path = Harnex.TUI.SessionStore.path(run_id)
+        session_opts = restore_run_options(path, session_opts)
+        workspace = Keyword.get(Keyword.get(session_opts, :run_opts, []), :workspace, workspace)
+        initial = initial_state(workspace, session_opts)
 
         case Harnex.TUI.SessionStore.resume(path, initial) do
           {:ok, state, _metadata} ->
@@ -58,6 +60,51 @@ defmodule Harnex.TUI.TermUIApp do
             {initial, session_opts}
         end
     end
+  end
+
+  defp initial_state(workspace, session_opts) do
+    run_opts = Keyword.get(session_opts, :run_opts, [])
+    opts = [mode: :fullscreen, workspace: workspace]
+
+    opts =
+      case Keyword.get(run_opts, :model) do
+        model when is_binary(model) and model != "" -> Keyword.put(opts, :model, model)
+        _ -> opts
+      end
+
+    opts =
+      case permission_label(Keyword.get(run_opts, :permission)) do
+        nil -> opts
+        label -> Keyword.put(opts, :permission, label)
+      end
+
+    State.new(opts)
+  end
+
+  defp permission_label(nil), do: nil
+
+  defp permission_label(mode)
+       when mode in [:read_only, :on_request, :auto, :danger_full_access],
+       do: Harnex.TUI.Approval.label(mode)
+
+  defp permission_label(label) when is_binary(label) do
+    case Harnex.TUI.Permissions.parse(label) do
+      {:ok, mode} -> Harnex.TUI.Approval.label(mode)
+      _ -> label
+    end
+  end
+
+  defp permission_label(mode) when is_atom(mode), do: Atom.to_string(mode)
+
+  defp restore_run_options(path, session_opts) do
+    stored =
+      case Harnex.TUI.SessionStore.session_info(path) do
+        {:ok, metadata} -> Harnex.TUI.SessionStore.session_options(metadata)
+        _ -> []
+      end
+
+    current = Keyword.get(session_opts, :run_opts, [])
+    Keyword.put(session_opts, :run_opts, Keyword.merge(stored, current))
   end
 
   def event_to_msg(%TermUI.Event.Key{key: key, modifiers: modifiers}, _),
@@ -205,6 +252,7 @@ defmodule Harnex.TUI.TermUIApp do
   defp submit(state, ""), do: {state, []}
 
   defp submit(state, prompt) do
+    new_session? = is_nil(state.tui_state.session_id)
     {session, result} = Session.handle(state.session, Command.parse(prompt))
 
     state = %{
@@ -213,6 +261,8 @@ defmodule Harnex.TUI.TermUIApp do
         input: new_input(),
         tui_state: State.submit(state.tui_state, prompt)
     }
+
+    if new_session?, do: persist_session_start(state, session)
 
     if match?({:prompt, _}, Command.parse(prompt)),
       do: persist_user_message(session, prompt, state.tui_state)
@@ -416,6 +466,15 @@ defmodule Harnex.TUI.TermUIApp do
   end
 
   defp persist_runtime_event(_, _), do: :ok
+
+  defp persist_session_start(state, %Session{run_id: run_id}) when is_binary(run_id) do
+    path = Harnex.TUI.SessionStore.path(run_id)
+
+    _ =
+      Harnex.TUI.SessionStore.start_session(path, run_id, state.tui_state, state.session.run_opts)
+  end
+
+  defp persist_session_start(_state, _session), do: :ok
 
   defp persist_user_message(%{run_id: run_id}, prompt, tui_state) when is_binary(run_id) do
     session_id = tui_state.session_id || run_id

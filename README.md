@@ -62,6 +62,10 @@ diagnostics. Pass `verbose: true` to `Harnex.TUI.start/1`, or use `mix harnex.tu
 --verbose`, to display run, skill, and tool events.
 Use `mix harnex.tui --workspace /path/to/project` to choose the workspace inspected by
 the TUI; without it, the current directory is used.
+Session logs are stored under `~/.harnex/agent/sessions` regardless of the workspace.
+Resuming a session restores its model, permission mode, skill roots, and run limits
+from the session log, and refuses to start if the current workspace differs from the
+recorded one. Credentials and runtime handles are never persisted.
 The line-oriented TUI enables Erlang terminal line history for the default
 terminal input, providing readline-style editing and history. Injected `input`
 functions used by applications and tests are left unchanged.
