@@ -2,7 +2,8 @@ defmodule Harnex.TUI do
   alias Harnex.TUI.{Command, Session}
 
   @doc "Returns the read-only project inspection tools enabled for TUI runs."
-  def default_tool_modules, do: [Harnex.Tools.FileList, Harnex.Tools.FileRead]
+  def default_tool_modules,
+    do: [Harnex.Tools.FileList, Harnex.Tools.FileRead, Harnex.Tools.GitDiff]
 
   @doc "Returns the workspace used by a TUI invocation, defaulting to the current directory."
   def workspace(opts \\ []), do: Path.expand(Keyword.get(opts, :workspace, File.cwd!()))

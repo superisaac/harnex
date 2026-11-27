@@ -50,6 +50,8 @@ defmodule Harnex.TUI.RuntimeAdapter do
     end
   end
 
+  defp workspace_read_allowed?("git_diff", args, _workspace) when is_map(args), do: true
+
   defp workspace_read_allowed?(name, args, workspace)
        when name in ["file_list", "file_read"] and is_binary(workspace) and is_map(args) do
     path = args[:path] || args["path"] || "."
