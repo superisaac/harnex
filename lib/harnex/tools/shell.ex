@@ -94,7 +94,7 @@ defmodule Harnex.Tools.Shell do
       args = [executable, "-i" | environment_args(environment)] ++ [shell, "-c", command]
 
       {:ok, System.find_executable("bwrap"),
-       Harnex.Tools.Bubblewrap.arguments(workspace, args, Map.get(context, :shell_network, false))}
+       Harnex.Tools.Bubblewrap.arguments(workspace, args, context[:shell_network])}
     else
       if isolation == :strict do
         {:error, {:isolation_unavailable, :bubblewrap}}
@@ -116,7 +116,7 @@ defmodule Harnex.Tools.Shell do
         {:ok, executable, ["-i" | environment_args(environment)] ++ [shell, "-c", command]}
 
       {sandbox, true} ->
-        profile = sandbox_profile(workspace, Map.get(context, :shell_network, false))
+        profile = sandbox_profile(workspace, context[:shell_network])
 
         {:ok, sandbox,
          ["-p", profile, executable, "-i" | environment_args(environment)] ++

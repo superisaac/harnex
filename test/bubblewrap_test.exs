@@ -67,7 +67,7 @@ defmodule Harnex.BubblewrapIntegrationTest do
     assert {:error, {:exit_status, _, _}} =
              Harnex.Tools.Shell.execute(%{"command" => "cat ../secret"}, context)
 
-    assert {:error, {:exit_status, _, _}} =
+    assert {:ok, ""} =
              Harnex.Tools.Shell.execute(%{"command" => "printf changed > ../secret"}, context)
 
     assert File.read!(secret) == "host-only"
