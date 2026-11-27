@@ -48,6 +48,7 @@ defmodule Harnex.WebTest do
     assert page.resp_body =~ "Conversation"
     refute page.resp_body =~ "__CSRF_TOKEN__"
     assert call(:get, "/app.js").status == 200
+    assert call(:get, "/markdown.js").status == 200
     assert call(:get, "/app.css").status == 200
     assert call(:get, "/icons/plus.svg").status == 200
 
@@ -146,6 +147,41 @@ defmodule Harnex.WebTest do
     assert Enum.any?(state.events, &(&1.type == "run_started"))
     send(pid, :release)
     assert await_status(:completed).partial == ""
+  end
+
+  test "renders reasoning and tool calls as ordered conversation blocks" do
+    stop_supervised(Harnex.Web)
+
+    start_supervised!(
+      {Harnex.Web,
+       config: false,
+       port: 0,
+       approve_tool: fn _, _ -> :allow end,
+       tool_modules: [Harnex.Tools.Echo],
+       adapter:
+         Harnex.Model.Scripted.new([
+           %{
+             reasoning: "plan",
+             tool_calls: [%{id: "echo-1", name: "echo", args: %{"text" => "hello"}}]
+           },
+           %{text: "Done"}
+         ])}
+    )
+
+    assert :ok = Harnex.Web.Session.prompt("Use a tool")
+    state = await_status(:completed)
+
+    assert [
+             %{type: :user, content: "Use a tool"},
+             %{type: :thinking, content: "plan"},
+             %{type: :tool, name: "echo", status: :ok},
+             %{type: :assistant, content: "Done"}
+           ] = state.blocks
+
+    tool = Enum.find(state.blocks, &(&1.type == :tool))
+    assert tool.result =~ "hello"
+    assert Enum.any?(state.events, &(&1.type == "tool_call_started"))
+    assert Enum.any?(state.events, &(&1.type == "tool_call_completed"))
   end
 
   test "validates workspace and task arguments" do

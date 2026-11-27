@@ -17,7 +17,10 @@ defmodule Harnex.Web.Session do
        model: model(opts[:adapter]),
        status: :idle,
        messages: [],
+       blocks: [],
+       block_seq: 0,
        partial: "",
+       thinking: "",
        events: [],
        turns: 0,
        tool_calls: 0,
@@ -36,7 +39,9 @@ defmodule Harnex.Web.Session do
         :model,
         :status,
         :messages,
+        :blocks,
         :partial,
+        :thinking,
         :events,
         :turns,
         :tool_calls,
@@ -64,11 +69,14 @@ defmodule Harnex.Web.Session do
             | session: session,
               status: :running,
               partial: "",
+              thinking: "",
               events: [],
               turns: 0,
               tool_calls: 0,
               error: nil
           }
+
+          state = append_block(state, %{type: :user, content: prompt})
 
           {:reply, :ok, %{state | messages: state.messages ++ [%{role: :user, content: prompt}]}}
         else
@@ -92,7 +100,10 @@ defmodule Harnex.Web.Session do
        | session: %{state.session | run_id: nil},
          status: :idle,
          messages: [],
+         blocks: [],
+         block_seq: 0,
          partial: "",
+         thinking: "",
          events: [],
          turns: 0,
          tool_calls: 0,
@@ -106,7 +117,7 @@ defmodule Harnex.Web.Session do
     state = consume(event, state)
 
     events =
-      if event.type == :message_delta do
+      if event.type in [:message_delta, :thinking_delta] do
         state.events
       else
         [Harnex.Events.Event.to_map(event) | state.events] |> Enum.take(100)
@@ -120,28 +131,143 @@ defmodule Harnex.Web.Session do
   defp consume(%{type: :message_delta, payload: %{text: text}}, state),
     do: %{state | partial: state.partial <> text}
 
-  defp consume(%{type: :message_completed, payload: %{text: text}}, state),
-    do: %{
+  defp consume(%{type: :thinking_delta, payload: %{text: text}}, state),
+    do: %{state | thinking: state.thinking <> text}
+
+  defp consume(%{type: :thinking_completed, payload: payload}, state) do
+    text = payload[:text] || ""
+
+    if String.trim(text) == "" do
+      %{state | thinking: ""}
+    else
+      state
+      |> append_block(%{type: :thinking, content: text})
+      |> Map.put(:thinking, "")
+    end
+  end
+
+  defp consume(%{type: :message_completed, payload: %{text: text}}, state) do
+    state = flush_thinking(state)
+
+    state =
+      if String.trim(text) == "",
+        do: state,
+        else: append_block(state, %{type: :assistant, content: text})
+
+    %{
       state
       | partial: "",
         messages: state.messages ++ [%{role: :assistant, content: text}],
         turns: state.turns + 1
     }
+  end
 
-  defp consume(%{type: :tool_call_started}, state),
-    do: %{state | tool_calls: state.tool_calls + 1}
+  defp consume(%{type: :tool_call_started, payload: payload} = event, state) do
+    state = flush_thinking(state)
+
+    block = %{
+      type: :tool,
+      tool_call_id: event.tool_call_id || payload[:id],
+      name: payload[:name] || "tool",
+      args: payload[:args],
+      status: :running,
+      result: nil
+    }
+
+    state |> append_block(block) |> Map.update!(:tool_calls, &(&1 + 1))
+  end
+
+  defp consume(%{type: :tool_call_completed, payload: payload} = event, state) do
+    update_tool_block(state, event.tool_call_id || payload[:id], :ok, payload[:result])
+  end
+
+  defp consume(%{type: :tool_call_failed, payload: payload} = event, state) do
+    update_tool_block(state, event.tool_call_id || payload[:id], :error, payload[:result])
+  end
 
   defp consume(%{type: :run_completed, payload: payload}, state) do
     usage = normalize_usage(payload[:usage] || payload["usage"])
-    %{state | status: :completed, usage: add_usage(state.usage, usage)}
+
+    state
+    |> flush_thinking()
+    |> Map.merge(%{status: :completed, usage: add_usage(state.usage, usage)})
   end
 
-  defp consume(%{type: :run_cancelled}, state), do: %{state | status: :cancelled}
+  defp consume(%{type: :run_cancelled}, state) do
+    state =
+      state
+      |> flush_thinking()
+      |> close_running_tools(:error, "Run cancelled before completion")
+      |> append_block(%{type: :notice, content: "Run cancelled"})
 
-  defp consume(%{type: :run_failed, payload: payload}, state),
-    do: %{state | status: :failed, error: inspect(payload[:reason])}
+    %{state | status: :cancelled}
+  end
+
+  defp consume(%{type: :run_failed, payload: payload}, state) do
+    message = inspect(payload[:reason])
+
+    state
+    |> flush_thinking()
+    |> close_running_tools(:error, "Run failed before completion")
+    |> append_block(%{type: :error, content: message})
+    |> Map.merge(%{status: :failed, error: message})
+  end
 
   defp consume(_event, state), do: state
+
+  defp append_block(state, block) do
+    id = state.block_seq + 1
+    %{state | blocks: state.blocks ++ [Map.put(block, :id, id)], block_seq: id}
+  end
+
+  defp flush_thinking(%{thinking: ""} = state), do: state
+
+  defp flush_thinking(state) do
+    state
+    |> append_block(%{type: :thinking, content: state.thinking, partial: true})
+    |> Map.put(:thinking, "")
+  end
+
+  defp close_running_tools(state, status, result) do
+    blocks =
+      Enum.map(state.blocks, fn
+        %{type: :tool, status: :running} = block -> %{block | status: status, result: result}
+        block -> block
+      end)
+
+    %{state | blocks: blocks}
+  end
+
+  defp update_tool_block(state, tool_call_id, status, result) do
+    index =
+      state.blocks
+      |> Enum.with_index()
+      |> Enum.filter(fn {block, _index} ->
+        block.type == :tool and block[:tool_call_id] == tool_call_id
+      end)
+      |> List.last()
+      |> case do
+        nil -> nil
+        {_block, index} -> index
+      end
+
+    if index do
+      block = fn block ->
+        block
+        |> Map.put(:status, status)
+        |> Map.put(:result, format_tool_result(result))
+      end
+
+      %{state | blocks: List.update_at(state.blocks, index, block)}
+    else
+      state
+    end
+  end
+
+  defp format_tool_result(nil), do: nil
+
+  defp format_tool_result(result),
+    do: inspect(result, pretty: true, limit: 200, printable_limit: 20_000)
 
   defp normalize_usage(nil), do: %{input: 0, output: 0, cached: 0}
 

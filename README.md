@@ -19,8 +19,12 @@ Start the Phoenix web interface with:
 mix harnex.web --workspace /path/to/project
 ```
 
-Open <http://localhost:9000> to send prompts, view streaming assistant output,
-inspect run status and tool events, cancel a run, or start a new conversation.
+Open <http://localhost:9000> to use the three-column workspace: a session
+sidebar with run status and usage, the conversation in the center, and a run
+details panel on the right. The conversation renders Markdown, streamed
+assistant text, collapsible thinking blocks, tool calls with arguments and
+results, and inline run errors. From the same page you can cancel a run or
+start a new conversation.
 The server listens on `127.0.0.1` and shares one conversation across browser tabs.
 Follow-up prompts include the previous conversation. Runs and conversation state
 are held in memory for the lifetime of the server.
