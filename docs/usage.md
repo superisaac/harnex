@@ -180,10 +180,19 @@ active run to reach a terminal state before shutting down its event renderer.
 Use `Harnex.TUI.start(fullscreen: true)` for the full-screen terminal. This mode
 uses the TermUI Elm runtime and renders complete `TermUI.Frame` values.
 mode. It provides an alternate screen buffer, editable input with arrow keys,
-Backspace, Delete, and Enter, plus Up/Down and PageUp/PageDown transcript
-scrolling. `Ctrl-L` redraws the screen. `Ctrl-C` cancels the active run or
-exits an idle session. Set `ansi: false` when embedding the full-screen state
-in a non-interactive test harness.
+Backspace, Delete, and Enter, plus mouse-wheel, Up/Down, and PageUp/PageDown
+transcript scrolling. Tool calls appear inline with their arguments and a
+short result preview. Reasoning returned as `reasoning_content`, `reasoning`,
+or `thinking` deltas is displayed as an italic thinking block. `Ctrl-L`
+redraws the screen. `Ctrl-C` cancels the active run or exits an idle session.
+The transcript supports mouse selection: drag across the rendered text to
+highlight it, and the release copies the highlighted graphemes through OSC 52.
+`Esc` clears the highlight, and `Ctrl-O` copies the whole transcript. Terminals
+without OSC 52 clipboard support report `Clipboard unavailable`. Pass
+`mouse_tracking: :none` (or start with `--no-mouse`) to turn mouse reporting off
+and use the terminal's own drag selection instead.
+Set `ansi: false` when embedding the full-screen state in a non-interactive
+test harness.
 
 Applications can inject an auth module implementing `login/2`, or an arity-2
 function, through `auth_adapter`. Adapter exceptions are reported as safe
@@ -293,9 +302,10 @@ Harnex.TUI.start(skill_roots: ["./priv/skills"])
 ```
 
 Built-in tools are opt-in for library calls and include `file_read`, `file_write`,
-`file_list`, and `shell`. The TUI automatically registers the read-only
-`file_list` and `file_read` tools so prompts such as "analyze this project" can
-inspect the current workspace. The TUI does not register write or shell tools.
+`file_list`, `git_diff`, and `shell`. The TUI automatically registers the
+read-only `file_list`, `file_read`, and `git_diff` tools so prompts such as
+"analyze this project" or "review my uncommitted changes" can inspect the
+current workspace. The TUI does not register write or shell tools.
 For library calls, register only the tools a run needs. File tools resolve real
 paths and reject symlinks that escape the configured workspace; shell execution
 should also use `allowed_tools` and an approval callback:
@@ -304,6 +314,11 @@ should also use `allowed_tools` and an approval callback:
 `max_entries` limit is reached.
 `file_read` accepts regular UTF-8 files and reads at most `max_bytes + 1`
 bytes to detect oversized content. The default limit is 256,000 bytes.
+`git_diff` runs `git diff` directly, without a shell. It accepts an optional
+workspace-relative `path`, `staged`, `rev`, and `stat`, keeps paths inside the
+workspace, rejects revisions that could be parsed as git options, and truncates
+output at `max_bytes` (256,000 bytes by default). It is read-only, so TUI runs
+approve it without prompting.
 
 ```elixir
 tools = Harnex.Tools.Registry.new([Harnex.Tools.FileRead, Harnex.Tools.Shell])

@@ -75,9 +75,10 @@ The TUI forwards adapter options supplied to `start/1`:
 Harnex.TUI.start(adapter: Harnex.Model.Scripted.new([%{text: "Hello"}]))
 ```
 
-TUI runs automatically expose the read-only `file_list` and `file_read` tools,
-using the current working directory as the workspace. This lets the model
-inspect a project when asked to analyze it. `file_write` and `shell` remain
+TUI runs automatically expose the read-only `file_list`, `file_read`, and
+`git_diff` tools, using the current working directory as the workspace. This
+lets the model inspect a project, review uncommitted changes, or compare
+against a revision when asked to analyze it. `file_write` and `shell` remain
 explicit opt-in tools for library callers.
 
 For a full-screen terminal session, use `Harnex.TUI.start(fullscreen: true)`. The
@@ -85,8 +86,10 @@ full-screen mode is implemented with the [TermUI](https://github.com/agentjido/t
 Elm runtime; injected `key_input` options continue to use the deterministic
 legacy backend for tests and embedding.
 It uses an alternate screen buffer, editable input, cursor movement, transcript
-scrolling, and live run status. `Ctrl-C` cancels an active run or exits an idle
-session; `Ctrl-L` redraws the screen.
+scrolling, and live run status. Tool calls include their arguments and a bounded
+result preview, and provider reasoning is shown as italic thinking blocks.
+Scroll the transcript with the mouse wheel or `PageUp`/`PageDown`. `Ctrl-C`
+cancels an active run or exits an idle session; `Ctrl-L` redraws the screen.
 
 If no API key is configured, the default adapter returns a clear
 `missing_api_key` error. Set `OPENAI_API_KEY` before starting the UI, or pass
