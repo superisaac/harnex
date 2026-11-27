@@ -221,7 +221,7 @@ defmodule Harnex.TUI.TermUIApp do
   defp sync_projection(state, %State{status: status, blocks: blocks}) do
     status =
       if is_binary(state.status) and
-           (String.starts_with?(state.status, "Tool:") or state.status == "Tool completed"),
+           (String.starts_with?(state.status, "Tool") or state.status == "Thinking"),
          do: state.status,
          else: status |> Atom.to_string() |> String.capitalize()
 
@@ -373,11 +373,18 @@ defmodule Harnex.TUI.TermUIApp do
   end
 
   defp block_style(:user_message), do: {"› ", Style.new(fg: :cyan, attrs: [:bold])}
+  defp block_style(:thinking), do: {"✻ ", Style.new(fg: :bright_black, attrs: [:italic])}
+
+  defp block_style(:thinking_completed),
+    do: {"✻ ", Style.new(fg: :bright_black, attrs: [:italic])}
+
   defp block_style(:assistant_message), do: {"  ", Style.new(fg: :white)}
   defp block_style(:assistant_message_completed), do: {"  ", Style.new(fg: :bright_white)}
   defp block_style(:tool_started), do: {"▸ ", Style.new(fg: :yellow, attrs: [:bold])}
   defp block_style(:tool_output), do: {"│ ", Style.new(fg: :bright_black)}
   defp block_style(:tool_completed), do: {"✓ ", Style.new(fg: :green)}
+  defp block_style(:tool_failed), do: {"✗ ", Style.new(fg: :red, attrs: [:bold])}
+  defp block_style(:tool_error), do: {"│ ", Style.new(fg: :red)}
   defp block_style(:approval_requested), do: {"⚠ ", Style.new(fg: :yellow, attrs: [:bold])}
   defp block_style(:turn_failed), do: {"✗ ", Style.new(fg: :red, attrs: [:bold])}
   defp block_style(:turn_cancelled), do: {"! ", Style.new(fg: :yellow)}
@@ -427,6 +434,20 @@ defmodule Harnex.TUI.TermUIApp do
 
   defp apply_event_legacy(state, %Harnex.Events.Event{type: :tool_call_completed}),
     do: %{state | status: "Tool completed"}
+
+  defp apply_event_legacy(
+         state,
+         %Harnex.Events.Event{type: :tool_call_failed, payload: payload}
+       ) do
+    name = Map.get(payload, :name, "tool")
+    %{state | status: "Tool failed: #{name}"}
+  end
+
+  defp apply_event_legacy(state, %Harnex.Events.Event{type: :thinking_delta}),
+    do: %{state | status: "Thinking"}
+
+  defp apply_event_legacy(state, %Harnex.Events.Event{type: :thinking_completed}),
+    do: %{state | status: "Working"}
 
   defp apply_event_legacy(state, %Harnex.Events.Event{type: :message_delta}),
     do: %{state | status: "Working"}

@@ -22,6 +22,87 @@ defmodule Harnex.TUITermUIProjectionTest do
     assert projected.lines == ["hello"]
   end
 
+  test "thinking and assistant blocks complete in place when thinking finishes late" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {80, 24}, ear_runtime_opts: [])
+
+    projected =
+      Harnex.TUI.TermUIApp.handle_info(
+        {:harnex, Harnex.Events.Event.new("run-1", 1, :thinking_delta, %{text: "plan"})},
+        state
+      )
+
+    projected =
+      Harnex.TUI.TermUIApp.handle_info(
+        {:harnex, Harnex.Events.Event.new("run-1", 2, :message_delta, %{text: "answer"})},
+        projected
+      )
+
+    projected =
+      Harnex.TUI.TermUIApp.handle_info(
+        {:harnex, Harnex.Events.Event.new("run-1", 3, :thinking_completed, %{text: "plan"})},
+        projected
+      )
+
+    projected =
+      Harnex.TUI.TermUIApp.handle_info(
+        {:harnex, Harnex.Events.Event.new("run-1", 4, :message_completed, %{text: "answer"})},
+        projected
+      )
+
+    assert Enum.map(projected.tui_state.blocks, & &1.kind) == [
+             :thinking_completed,
+             :assistant_message_completed
+           ]
+
+    assert projected.lines == ["plan", "answer"]
+  end
+
+  test "thinking blocks render in italic" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {60, 12}, ear_runtime_opts: [])
+
+    projected =
+      Harnex.TUI.TermUIApp.handle_info(
+        {:harnex, Harnex.Events.Event.new("run-1", 1, :thinking_completed, %{text: "plan"})},
+        state
+      )
+
+    frame = Harnex.TUI.TermUIApp.view(projected)
+    row = Enum.find(1..12, &(TermUI.Frame.row_text(frame, &1) =~ "plan"))
+    assert row != nil
+    assert :italic in TermUI.Frame.cell(frame, row, 3).attrs
+  end
+
+  test "tool calls include arguments and a bounded result preview" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {80, 24}, ear_runtime_opts: [])
+
+    started =
+      Harnex.Events.Event.new(
+        "run-1",
+        1,
+        :tool_call_started,
+        %{name: "file_read", args: %{path: "README.md"}},
+        tool_call_id: "call-1"
+      )
+
+    completed =
+      Harnex.Events.Event.new(
+        "run-1",
+        2,
+        :tool_call_completed,
+        %{name: "file_read", result: {:ok, "contents"}},
+        tool_call_id: "call-1"
+      )
+
+    projected = Harnex.TUI.TermUIApp.handle_info({:harnex, started}, state)
+    assert Enum.map(projected.tui_state.blocks, & &1.kind) == [:tool_started]
+    assert projected.lines == ["file_read(path=\"README.md\")"]
+
+    projected = Harnex.TUI.TermUIApp.handle_info({:harnex, completed}, projected)
+
+    assert Enum.map(projected.tui_state.blocks, & &1.kind) == [:tool_completed, :tool_output]
+    assert projected.lines == ["file_read(path=\"README.md\")", "contents"]
+  end
+
   test "resumed session id survives the next run" do
     state = Harnex.TUI.TermUIApp.init(dimensions: {80, 24}, ear_runtime_opts: [])
     state = %{state | tui_state: %{state.tui_state | session_id: "session-1"}}
@@ -32,17 +113,19 @@ defmodule Harnex.TUITermUIProjectionTest do
     assert projected.tui_state.session_id == "session-1"
   end
 
-  test "tool lifecycle events stay in the status line" do
+  test "tool lifecycle events appear in the transcript and status line" do
     state = Harnex.TUI.TermUIApp.init(dimensions: {80, 24}, ear_runtime_opts: [])
     started = Harnex.Events.Event.new("run-1", 1, :tool_call_started, %{name: "file_list"})
     completed = Harnex.Events.Event.new("run-1", 2, :tool_call_completed, %{name: "file_list"})
 
     state = Harnex.TUI.TermUIApp.handle_info({:harnex, started}, state)
-    assert state.tui_state.blocks == []
+    assert Enum.map(state.tui_state.blocks, & &1.kind) == [:tool_started]
+    assert state.lines == ["file_list"]
     assert state.status == "Tool: file_list"
 
     state = Harnex.TUI.TermUIApp.handle_info({:harnex, completed}, state)
-    assert state.tui_state.blocks == []
+    assert Enum.map(state.tui_state.blocks, & &1.kind) == [:tool_completed]
+    assert state.lines == ["file_list"]
     assert state.status == "Tool completed"
   end
 

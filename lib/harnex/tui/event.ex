@@ -4,18 +4,21 @@ defmodule Harnex.TUI.Event do
 
   Runtime-specific events should be translated into this structure before they
   reach the renderer. Timestamps are assigned at event creation for replay and
-  diagnostics; they do not expose internal reasoning details.
+  diagnostics. Thinking events carry only the provider-returned reasoning text.
   """
 
   @type kind ::
           :session_started
           | :user_message
           | :turn_started
+          | :thinking_delta
+          | :thinking_completed
           | :assistant_delta
           | :assistant_message_completed
           | :tool_started
           | :tool_output
           | :tool_completed
+          | :tool_failed
           | :diff
           | :approval_requested
           | :approval_resolved
