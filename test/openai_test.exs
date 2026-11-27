@@ -36,7 +36,9 @@ defmodule Harnex.OpenAITest do
         [_h, length] = Regex.run(~r/content-length: (\d+)/i, headers)
         request_body = read_body(socket, initial, String.to_integer(length))
         send(owner, {:request_body, :json.decode(request_body)})
-        body = ~s({"choices":[{"message":{"content":[{"type":"text","text":"hello"}]}}]})
+
+        body =
+          ~s({"choices":[{"message":{"content":[{"type":"text","text":"hello"}],"reasoning_content":"thinking"}}]})
 
         :ok =
           :gen_tcp.send(
@@ -53,7 +55,7 @@ defmodule Harnex.OpenAITest do
         endpoint: "http://127.0.0.1:#{port}/v1/chat/completions"
       )
 
-    assert {:ok, %{text: "hello"}} =
+    assert {:ok, %{text: "hello", reasoning: "thinking"}} =
              Harnex.Model.OpenAI.complete(adapter, %{messages: [], prompt: "hello"}, %{})
 
     assert_receive {:request_body,
@@ -203,7 +205,7 @@ defmodule Harnex.OpenAITest do
         _ = read_body(socket, initial, String.to_integer(length))
 
         body =
-          ~s(data: {"choices":[{"delta":{"content":"hi","tool_calls":[{"index":0,"id":"c1","function":{"name":"echo","arguments":"{}"}}]}}]}\r\n\r\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":[]}]}}]}\r\n\r\ndata:[DONE]\r\n\r\n)
+          ~s(data: {"choices":[{"delta":{"reasoning_content":"plan","content":"hi","tool_calls":[{"index":0,"id":"c1","function":{"name":"echo","arguments":"{}"}}]}}]}\r\n\r\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":[]}]}}]}\r\n\r\ndata:[DONE]\r\n\r\n)
 
         response =
           "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n#{body}"
@@ -221,6 +223,7 @@ defmodule Harnex.OpenAITest do
     assert {:ok, %{chunks: chunks}} =
              Harnex.Model.OpenAI.stream(adapter, %{prompt: "hi"}, %{})
 
+    assert %{type: :thinking_delta, text: "plan"} in chunks
     assert %{type: :text_delta, text: "hi"} in chunks
     assert %{type: :tool_call_delta, index: 0, id: "c1", name: "echo", arguments: "{}"} in chunks
     Task.await(server)

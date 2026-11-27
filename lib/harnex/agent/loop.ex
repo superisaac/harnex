@@ -213,16 +213,25 @@ defmodule Harnex.Agent.Loop do
 
   defp receive_stream_chunks(chunks, state) do
     text_size = stream_text_size(chunks)
-    current_size = stream_text_size(state.stream_chunks)
+    thinking_size = stream_thinking_size(chunks)
 
-    if current_size + text_size > state.max_output_chars do
-      finish(state, :run_failed, %{reason: :max_output_chars, size: current_size + text_size})
+    current_size =
+      stream_text_size(state.stream_chunks) + stream_thinking_size(state.stream_chunks)
+
+    if current_size + text_size + thinking_size > state.max_output_chars do
+      finish(state, :run_failed, %{
+        reason: :max_output_chars,
+        size: current_size + text_size + thinking_size
+      })
     else
       state =
-        case Enum.map_join(chunks, "", fn
-               %{type: :text_delta, text: text} -> text
-               _ -> ""
-             end) do
+        case stream_content(chunks, :thinking_delta) do
+          "" -> state
+          text -> emit_to_subscribers(state, :thinking_delta, %{text: text})
+        end
+
+      state =
+        case stream_content(chunks, :text_delta) do
           "" -> state
           text -> emit_to_subscribers(state, :message_delta, %{text: text})
         end
@@ -236,10 +245,20 @@ defmodule Harnex.Agent.Loop do
     end
   end
 
-  defp stream_text_size(chunks) do
+  defp stream_text_size(chunks), do: stream_content_size(chunks, :text_delta)
+  defp stream_thinking_size(chunks), do: stream_content_size(chunks, :thinking_delta)
+
+  defp stream_content_size(chunks, type) do
     Enum.reduce(chunks, 0, fn
-      %{type: :text_delta, text: text}, size -> size + String.length(text)
+      %{type: ^type, text: text}, size -> size + String.length(text)
       _, size -> size
+    end)
+  end
+
+  defp stream_content(chunks, type) do
+    Enum.map_join(chunks, "", fn
+      %{type: ^type, text: text} -> text
+      _ -> ""
     end)
   end
 
@@ -294,9 +313,37 @@ defmodule Harnex.Agent.Loop do
 
   defp dispatch_response(response, state, streamed_chunks) do
     if valid_response?(response) do
+      state = complete_thinking(state, response, streamed_chunks)
       dispatch_valid_response(response, state, streamed_chunks)
     else
       finish(state, :run_failed, %{reason: :malformed_model_response})
+    end
+  end
+
+  defp complete_thinking(state, response, streamed_chunks) do
+    case thinking_from_response(response, streamed_chunks) do
+      "" -> state
+      text -> emit_to_subscribers(state, :thinking_completed, %{text: text})
+    end
+  end
+
+  defp thinking_from_response(response, streamed_chunks) do
+    chunks =
+      cond do
+        streamed_chunks != [] -> streamed_chunks
+        is_list(response[:chunks]) -> response[:chunks]
+        true -> []
+      end
+
+    case stream_content(chunks, :thinking_delta) do
+      "" ->
+        case Map.get(response, :reasoning) do
+          text when is_binary(text) -> text
+          _ -> ""
+        end
+
+      text ->
+        text
     end
   end
 
@@ -338,10 +385,17 @@ defmodule Harnex.Agent.Loop do
 
   defp handle_tool_calls(calls, state, assistant_text) do
     state =
-      if assistant_text != "" and not state.stream_text_emitted do
-        emit_to_subscribers(state, :message_delta, %{text: assistant_text})
-      else
-        state
+      cond do
+        assistant_text == "" ->
+          state
+
+        state.stream_text_emitted ->
+          emit_to_subscribers(state, :message_completed, %{text: assistant_text})
+
+        true ->
+          state
+          |> emit_to_subscribers(:message_delta, %{text: assistant_text})
+          |> emit_to_subscribers(:message_completed, %{text: assistant_text})
       end
 
     state = %{
@@ -369,7 +423,12 @@ defmodule Harnex.Agent.Loop do
       name = call[:name] || call["name"]
       args = call[:args] || call["args"]
       id = call[:id] || call["id"] || "tool"
-      state = emit_to_subscribers(state, :tool_call_started, %{name: name}, tool_call_id: id)
+
+      state =
+        emit_to_subscribers(state, :tool_call_started, %{name: name, args: args},
+          tool_call_id: id
+        )
+
       owner = self()
       token = make_ref()
 
@@ -585,21 +644,21 @@ defmodule Harnex.Agent.Loop do
     do: {state, payload}
 
   defp preserve_partial_response(state, _type, payload) do
-    text =
-      Enum.map_join(state.stream_chunks, "", fn
-        %{type: :text_delta, text: text} -> text
-        _ -> ""
-      end)
-
+    text = stream_content(state.stream_chunks, :text_delta)
+    thinking = stream_content(state.stream_chunks, :thinking_delta)
     tool_deltas = Enum.filter(state.stream_chunks, &(&1.type == :tool_call_delta))
 
-    if text == "" and tool_deltas == [] do
+    if text == "" and thinking == "" and tool_deltas == [] do
       {state, payload}
     else
-      message =
-        Message.new(:assistant, text,
-          metadata: %{partial: true, reason: payload[:reason], tool_call_deltas: tool_deltas}
-        )
+      state =
+        if thinking == "",
+          do: state,
+          else: emit_to_subscribers(state, :thinking_completed, %{text: thinking, partial: true})
+
+      metadata = %{partial: true, reason: payload[:reason], tool_call_deltas: tool_deltas}
+      metadata = if thinking == "", do: metadata, else: Map.put(metadata, :reasoning, thinking)
+      message = Message.new(:assistant, text, metadata: metadata)
 
       state = %{
         state
@@ -609,6 +668,7 @@ defmodule Harnex.Agent.Loop do
 
       state = emit_to_subscribers(state, :message_completed, %{text: text, partial: true})
       partial = %{text: text, message_id: message.id, tool_call_deltas: tool_deltas}
+      partial = if thinking == "", do: partial, else: Map.put(partial, :reasoning, thinking)
       {state, Map.put(payload, :partial_result, partial)}
     end
   end
@@ -620,6 +680,7 @@ defmodule Harnex.Agent.Loop do
 
     recognized? and
       (not Map.has_key?(response, :text) or is_binary(response[:text])) and
+      (not Map.has_key?(response, :reasoning) or is_binary(response[:reasoning])) and
       (not Map.has_key?(response, :chunks) or valid_chunks?(response[:chunks])) and
       (not Map.has_key?(response, :tool_calls) or valid_tool_calls?(response[:tool_calls]))
   end
@@ -646,6 +707,7 @@ defmodule Harnex.Agent.Loop do
   defp valid_chunks?(chunks) when is_list(chunks), do: Enum.all?(chunks, &valid_chunk?/1)
   defp valid_chunks?(_), do: false
 
+  defp valid_chunk?(%{type: :thinking_delta, text: text}), do: is_binary(text)
   defp valid_chunk?(%{type: :text_delta, text: text}), do: is_binary(text)
 
   defp valid_chunk?(%{type: :tool_call_delta, index: index, arguments: arguments} = chunk) do

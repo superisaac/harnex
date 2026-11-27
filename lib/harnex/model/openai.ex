@@ -249,6 +249,12 @@ defmodule Harnex.Model.OpenAI do
   end
 
   defp delta_chunks(delta) when is_map(delta) do
+    thinking_chunks =
+      case reasoning_delta(delta) do
+        text when is_binary(text) and text != "" -> [%{type: :thinking_delta, text: text}]
+        _ -> []
+      end
+
     text_chunks =
       case delta["content"] do
         content when is_binary(content) -> [%{type: :text_delta, text: content}]
@@ -261,10 +267,19 @@ defmodule Harnex.Model.OpenAI do
         _ -> []
       end
 
-    text_chunks ++ tool_chunks
+    thinking_chunks ++ text_chunks ++ tool_chunks
   end
 
   defp delta_chunks(_delta), do: []
+
+  defp reasoning_delta(delta) do
+    Enum.find_value(["reasoning_content", "reasoning", "thinking"], fn key ->
+      case delta[key] do
+        text when is_binary(text) -> text
+        _ -> nil
+      end
+    end)
+  end
 
   defp tool_call_chunk(%{"index" => index, "id" => id, "function" => function})
        when is_map(function),
@@ -404,11 +419,22 @@ defmodule Harnex.Model.OpenAI do
   defp response_message(%{"tool_calls" => calls} = message) when is_list(calls) do
     %{
       text: normalize_content(message["content"]),
+      reasoning: normalize_reasoning(message),
       tool_calls: Enum.map(calls, &normalize_tool_call/1)
     }
   end
 
-  defp response_message(message), do: %{text: normalize_content(message["content"])}
+  defp response_message(message),
+    do: %{text: normalize_content(message["content"]), reasoning: normalize_reasoning(message)}
+
+  defp normalize_reasoning(message) do
+    Enum.find_value(["reasoning_content", "reasoning", "thinking"], "", fn key ->
+      case message[key] do
+        text when is_binary(text) -> text
+        _ -> nil
+      end
+    end)
+  end
 
   defp normalize_content(nil), do: ""
   defp normalize_content(content) when is_binary(content), do: content

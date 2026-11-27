@@ -42,9 +42,23 @@ defmodule Harnex.AdapterTest.LiveStream do
   end
 end
 
+defmodule Harnex.AdapterTest.ReasoningStream do
+  def complete(_adapter, _request, _context), do: {:ok, %{text: "fallback"}}
+
+  def stream(_adapter, _request, context) do
+    chunks = [
+      %{type: :thinking_delta, text: "plan"},
+      %{type: :text_delta, text: "answer"}
+    ]
+
+    send(context.stream_owner, {:model_stream_chunk, context.stream_token, chunks})
+    {:ok, %{chunks: chunks}}
+  end
+end
+
 defmodule Harnex.AdapterTest do
   use ExUnit.Case, async: false
-  alias Harnex.AdapterTest.CompleteOnly
+  alias Harnex.AdapterTest.{CompleteOnly, ReasoningStream}
 
   test "struct adapters fall back to complete when streaming is unavailable" do
     assert {:ok, %{text: "fallback"}, events} =
@@ -90,6 +104,47 @@ defmodule Harnex.AdapterTest do
                adapter: Harnex.AdapterTest.LegacyContext,
                workspace: "/tmp"
              )
+  end
+
+  test "live reasoning chunks become thinking events before the answer" do
+    {:ok, run_id, _pid} =
+      Harnex.start_run("hello",
+        adapter: ReasoningStream,
+        stream: true,
+        subscriber: self()
+      )
+
+    assert_receive {:harnex, %{run_id: ^run_id, type: :thinking_delta, payload: %{text: "plan"}}},
+                   1_000
+
+    assert_receive {:harnex,
+                    %{run_id: ^run_id, type: :message_delta, payload: %{text: "answer"}}},
+                   1_000
+
+    assert_receive {:harnex,
+                    %{run_id: ^run_id, type: :thinking_completed, payload: %{text: "plan"}}},
+                   1_000
+
+    assert_receive {:harnex,
+                    %{run_id: ^run_id, type: :message_completed, payload: %{text: "answer"}}},
+                   1_000
+
+    assert_receive {:harnex, %{run_id: ^run_id, type: :run_completed}}, 1_000
+  end
+
+  test "non-streaming reasoning completes before the answer" do
+    assert {:ok, %{text: "answer"}, events} =
+             Harnex.run_with_events("hello",
+               adapter: Harnex.Model.Scripted.new([%{text: "answer", reasoning: "plan"}])
+             )
+
+    assert Enum.map(events, & &1.type) == [
+             :run_started,
+             :thinking_completed,
+             :message_delta,
+             :message_completed,
+             :run_completed
+           ]
   end
 
   test "live adapter chunks reach subscribers before completion" do

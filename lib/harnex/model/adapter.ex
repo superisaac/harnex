@@ -9,7 +9,8 @@ defmodule Harnex.Model.Adapter do
 
   Live streaming adapters send
   `{:model_stream_chunk, context.stream_token, chunks}` to
-  `context.stream_owner` while the request is running. Text chunks use
+  `context.stream_owner` while the request is running. Thinking chunks use
+  `%{type: :thinking_delta, text: binary}`. Text chunks use
   `%{type: :text_delta, text: binary}`. Tool fragments use
   `%{type: :tool_call_delta, index: non_neg_integer, arguments: binary}` with
   optional string `:id` and `:name` fields. Other supported chunks are
