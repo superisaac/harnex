@@ -21,7 +21,8 @@ defmodule Harnex.TUI.TermUI do
       result =
         TermUI.run(Harnex.TUI.TermUIApp,
           ear_runtime_opts: app_opts,
-          dimensions: {Keyword.get(opts, :width, 80), Keyword.get(opts, :height, 24)}
+          dimensions: {Keyword.get(opts, :width, 80), Keyword.get(opts, :height, 24)},
+          backend_opts: [mouse_tracking: Keyword.get(opts, :mouse_tracking, :drag)]
         )
 
       # TermUI runs on the alternate screen. Print the resume hint only after

@@ -170,6 +170,58 @@ defmodule Harnex.TUITermUIProjectionTest do
     assert scrolled.scroll == 0
   end
 
+  test "TermUIApp maps drag mouse events to a copied transcript selection" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {20, 8}, ear_runtime_opts: [])
+    state = %{state | lines: ["alpha", "beta", "gamma"]}
+
+    assert {:msg, {:mouse, :press, 0, 2}} =
+             Harnex.TUI.TermUIApp.event_to_msg(TermUI.Event.mouse(:press, :left, 0, 2), nil)
+
+    {pressed, []} = Harnex.TUI.TermUIApp.update({:mouse, :press, 0, 2}, state)
+    assert Harnex.TUI.Selection.active?(pressed.selection)
+
+    {dragged, []} = Harnex.TUI.TermUIApp.update({:mouse, :drag, 2, 3}, pressed)
+    assert Harnex.TUI.Selection.range(dragged.selection) == {{0, 0}, {1, 2}}
+
+    {released, [clipboard]} = Harnex.TUI.TermUIApp.update({:mouse, :release, 2, 3}, dragged)
+    assert %TermUI.Command{kind: :clipboard, value: {operation, _mapper}} = clipboard
+    assert operation.content == "alpha\nbe"
+    assert released.status == "Copied selection"
+    refute released.dragging
+  end
+
+  test "TermUIApp highlights the dragged selection and clears it with escape" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {20, 8}, ear_runtime_opts: [])
+    state = %{state | lines: ["alpha", "beta", "gamma"]}
+
+    {state, []} = Harnex.TUI.TermUIApp.update({:mouse, :press, 0, 2}, state)
+    {state, []} = Harnex.TUI.TermUIApp.update({:mouse, :drag, 2, 2}, state)
+
+    frame = Harnex.TUI.TermUIApp.view(state)
+    assert TermUI.Frame.cell(frame, 3, 1).attrs == MapSet.new([:reverse])
+    assert TermUI.Frame.cell(frame, 3, 3).attrs == MapSet.new()
+
+    {state, []} = Harnex.TUI.TermUIApp.update({:key, :escape, []}, state)
+    assert state.selection == nil
+
+    assert Harnex.TUI.TermUIApp.view(state) |> TermUI.Frame.cell(3, 1) |> Map.fetch!(:attrs) ==
+             MapSet.new()
+  end
+
+  test "TermUIApp does not copy an empty selection" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {20, 8}, ear_runtime_opts: [])
+
+    {state, []} = Harnex.TUI.TermUIApp.update({:mouse, :press, 3, 3}, state)
+    assert {_state, []} = Harnex.TUI.TermUIApp.update({:mouse, :release, 3, 3}, state)
+  end
+
+  test "TermUIApp ignores mouse drags without a press" do
+    state = Harnex.TUI.TermUIApp.init(dimensions: {20, 8}, ear_runtime_opts: [])
+
+    assert Harnex.TUI.TermUIApp.update({:mouse, :drag, 3, 3}, state) == state
+    assert Harnex.TUI.TermUIApp.update({:mouse, :release, 3, 3}, state) == state
+  end
+
   test "TermUIApp prints a resume hint for the /exit command" do
     state = Harnex.TUI.TermUIApp.init(dimensions: {20, 6}, ear_runtime_opts: [])
     state = %{state | tui_state: %{state.tui_state | session_id: "run-exit"}}

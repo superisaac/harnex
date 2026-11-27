@@ -1,7 +1,7 @@
 defmodule Harnex.TUI.TermUIApp do
   use TermUI.Elm
 
-  alias Harnex.TUI.{Adapter, ApprovalPicker, Command, EventBridge, Session, State}
+  alias Harnex.TUI.{Adapter, ApprovalPicker, Command, EventBridge, Selection, Session, State}
   alias TermUI.Style
 
   defstruct session: nil,
@@ -14,7 +14,9 @@ defmodule Harnex.TUI.TermUIApp do
             approval: nil,
             exit_reporter: nil,
             verbose: false,
-            transcript_limit: 200
+            transcript_limit: 200,
+            selection: nil,
+            dragging: false
 
   def init(opts) do
     dimensions = Keyword.get(opts, :dimensions, {80, 24})
@@ -119,6 +121,10 @@ defmodule Harnex.TUI.TermUIApp do
   def event_to_msg(%TermUI.Event.Mouse{action: :scroll_up}, _), do: {:msg, {:scroll, :up}}
   def event_to_msg(%TermUI.Event.Mouse{action: :scroll_down}, _), do: {:msg, {:scroll, :down}}
 
+  def event_to_msg(%TermUI.Event.Mouse{action: action, x: x, y: y}, _)
+      when action in [:press, :drag, :release],
+      do: {:msg, {:mouse, action, x, y}}
+
   def event_to_msg(_, _), do: :ignore
 
   def handle_info({:harnex, event}, state), do: apply_event(state, event)
@@ -147,6 +153,33 @@ defmodule Harnex.TUI.TermUIApp do
     do: {%{state | status: "Clipboard unavailable"}, []}
 
   def update({:key, :ctrl_c, _modifiers}, state), do: cancel_or_exit(state)
+
+  def update({:mouse, :press, x, y}, state) do
+    position = selection_position(state, x, y)
+    {%{state | selection: Selection.start(Selection.new(), position), dragging: true}, []}
+  end
+
+  def update({:mouse, :drag, x, y}, %{dragging: true, selection: selection} = state) do
+    position = selection_position(state, x, y)
+    {%{state | selection: Selection.extend(selection, position)}, []}
+  end
+
+  def update({:mouse, :release, _x, _y}, %{dragging: true} = state) do
+    state = %{state | dragging: false}
+
+    case Selection.extract(row_graphemes_list(state), state.selection) do
+      "" ->
+        {state, []}
+
+      text ->
+        command = TermUI.Clipboard.copy(text, on_result: &{:clipboard_result, &1})
+        {%{state | status: "Copied selection"}, [command]}
+    end
+  end
+
+  def update({:key, :escape, _modifiers}, %{selection: selection} = state)
+      when not is_nil(selection),
+      do: {%{state | selection: nil, dragging: false}, []}
 
   def update({:key, key, _modifiers}, %{approval: approval} = state)
       when is_map(approval) and key in [:up, :down, :enter],
@@ -281,7 +314,23 @@ defmodule Harnex.TUI.TermUIApp do
       else: {state, [TermUI.Command.shutdown()]}
   end
 
-  def view(%__MODULE__{dimensions: {width, height}} = state) do
+  def view(%__MODULE__{} = state) do
+    layout = layout(state)
+    body = body_rows(state.selection, layout)
+
+    rows =
+      layout.header ++
+        body ++
+        [input_row_row(layout.input_row, layout.width)] ++ layout.approval ++ layout.footer
+
+    TermUI.Frame.from_rows(rows, layout.width, layout.height,
+      cursor:
+        {min(layout.cursor_column + 2, layout.width),
+         min(layout.header_rows + length(body) + 1, layout.height)}
+    )
+  end
+
+  defp layout(%__MODULE__{dimensions: {width, height}} = state) do
     width = max(width, 1)
     height = max(height, 1)
     header = header_rows(state, width)
@@ -290,14 +339,30 @@ defmodule Harnex.TUI.TermUIApp do
     visible = max(height - length(header) - length(footer) - length(approval) - 1, 1)
     wrapped = transcript_rows(state, width)
     offset = max(length(wrapped) - visible - state.scroll, 0)
-    body = Enum.slice(wrapped, offset, visible)
-    body = body ++ List.duplicate("", max(visible - length(body), 0))
     {input_row, cursor_column} = TermUI.Widget.TextInput.row(state.input, max(width - 2, 1))
-    rows = header ++ body ++ [input_row_row(input_row, width)] ++ approval ++ footer
 
-    TermUI.Frame.from_rows(rows, width, height,
-      cursor: {min(cursor_column + 2, width), min(length(header) + length(body) + 1, height)}
-    )
+    %{
+      width: width,
+      height: height,
+      header: header,
+      header_rows: length(header),
+      footer: footer,
+      approval: approval,
+      visible: visible,
+      wrapped: wrapped,
+      offset: offset,
+      input_row: input_row,
+      cursor_column: cursor_column
+    }
+  end
+
+  defp body_rows(selection, layout) do
+    body = Enum.slice(layout.wrapped, layout.offset, layout.visible)
+    body = body ++ List.duplicate("", max(layout.visible - length(body), 0))
+
+    body
+    |> Enum.with_index()
+    |> Enum.map(fn {row, index} -> highlight(selection, row, layout.offset + index) end)
   end
 
   defp header_rows(state, width) do
@@ -317,7 +382,7 @@ defmodule Harnex.TUI.TermUIApp do
 
     [
       styled_row(
-        " #{status}#{scroll}  Ctrl-C cancel  Ctrl-O copy  PgUp/PgDn scroll",
+        " #{status}#{scroll}  Drag select+copy  Ctrl-O copy all  Ctrl-C cancel  Wheel/PgUp/PgDn scroll",
         width,
         Style.new(fg: :bright_black)
       )
@@ -389,6 +454,68 @@ defmodule Harnex.TUI.TermUIApp do
   defp block_style(:turn_failed), do: {"✗ ", Style.new(fg: :red, attrs: [:bold])}
   defp block_style(:turn_cancelled), do: {"! ", Style.new(fg: :yellow)}
   defp block_style(_), do: {"  ", Style.new()}
+
+  defp highlight(selection, row, row_index) do
+    case Selection.row_span(selection, row_index, length(row_graphemes(row))) do
+      nil -> row
+      {start, finish} -> highlight_span(row, start, finish)
+    end
+  end
+
+  defp highlight_span([{text, style}], start, finish) do
+    graphemes = text |> IO.iodata_to_binary() |> String.graphemes()
+    selected = Enum.slice(graphemes, start, finish - start) |> Enum.join()
+    before = Enum.slice(graphemes, 0, start) |> Enum.join()
+    rest = graphemes |> Enum.drop(finish) |> Enum.join()
+    selected_style = Style.merge(style, Style.new(attrs: [:reverse]))
+
+    [{before, style}, {selected, selected_style}, {rest, style}]
+    |> Enum.reject(fn {text, _style} -> text == "" end)
+  end
+
+  defp highlight_span(row, _start, _finish), do: row
+
+  defp selection_position(state, x, y) do
+    layout = layout(state)
+    last_row = max(length(layout.wrapped) - 1, 0)
+    row = (layout.offset + max(y - layout.header_rows, 0)) |> max(0) |> min(last_row)
+    graphemes = row_graphemes(Enum.at(layout.wrapped, row, []))
+
+    {row, grapheme_at(graphemes, x)}
+  end
+
+  defp row_graphemes_list(state) do
+    state |> layout() |> Map.fetch!(:wrapped) |> Enum.map(&row_graphemes/1)
+  end
+
+  defp row_graphemes(row) when is_binary(row), do: String.graphemes(row)
+
+  defp row_graphemes(row) do
+    row
+    |> Enum.map(fn
+      {text, _style} -> IO.iodata_to_binary(text)
+      text -> to_string(text)
+    end)
+    |> IO.iodata_to_binary()
+    |> String.graphemes()
+  end
+
+  defp grapheme_at(_graphemes, column) when column <= 0, do: 0
+
+  defp grapheme_at(graphemes, column), do: grapheme_at(graphemes, column, 0, 0)
+
+  defp grapheme_at([], _column, index, _width), do: index
+
+  defp grapheme_at([grapheme | rest], column, index, width) do
+    next = width + display_width(grapheme)
+    if next > column, do: index, else: grapheme_at(rest, column, index + 1, next)
+  end
+
+  defp display_width(grapheme) do
+    if Code.ensure_loaded?(TermUI.DisplayWidth),
+      do: TermUI.DisplayWidth.width(grapheme),
+      else: 1
+  end
 
   defp styled_row(text, width, style), do: [{TermUI.Frame.fit(text, width), style}]
 

@@ -86,7 +86,7 @@ defmodule Harnex.CLI do
 
     harnex [--workspace DIR] [--endpoint URL] [--model NAME]
     harnex tui [--workspace DIR] [--endpoint URL] [--model NAME]
-               [--skill-root PATH] [--no-ansi] [--verbose]
+               [--skill-root PATH] [--no-ansi] [--no-mouse] [--verbose]
                [--resume SESSION_ID]
 
     harnex inspect RUN_ID
@@ -103,6 +103,7 @@ defmodule Harnex.CLI do
         model: :string,
         skill_root: :keep,
         no_ansi: :boolean,
+        no_mouse: :boolean,
         verbose: :boolean,
         resume: :string
       ]
@@ -117,6 +118,7 @@ defmodule Harnex.CLI do
     |> maybe_put_roots(roots)
     |> Keyword.put(:fullscreen, true)
     |> maybe_no_ansi()
+    |> maybe_no_mouse()
   end
 
   defp maybe_put_roots(opts, []), do: opts
@@ -124,6 +126,16 @@ defmodule Harnex.CLI do
 
   defp maybe_no_ansi(opts),
     do: if(Keyword.get(opts, :no_ansi), do: Keyword.put(opts, :ansi, false), else: opts)
+
+  # Without mouse reporting the terminal keeps its native drag selection, which
+  # is the alternative to the in-app selection and OSC 52 copy.
+  defp maybe_no_mouse(opts) do
+    if Keyword.get(opts, :no_mouse, false) do
+      opts |> Keyword.delete(:no_mouse) |> Keyword.put(:mouse_tracking, :none)
+    else
+      Keyword.delete(opts, :no_mouse)
+    end
+  end
 
   defp start_application(start_app) do
     case start_app.() do
